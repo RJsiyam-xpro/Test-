@@ -2,8 +2,8 @@ const fs = require('fs-extra');
 const path = require('path');
 const axios = require('axios');
 
-const GROQ_API_KEY = process.env.GROQ_API_KEY || "Gsk_eWic7EeigLvWi5sXZfkTWGdyb3FYoV45goGTA0JZKI08I8jnmmaY";
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "AQ.Ab8RN6JeHWzxzln39dKFtoHH-1AdCPZGiC1RfZPahTmOBY-VQw";
+const GROQ_API_KEY = process.env.GROQ_API_KEY || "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";
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "AQ.Ab8RN6ImXd9VmEOnkXRRWwTm8l4oEaYHKBsNrC4XtD_31qc5ng";
 
 const COMMANDS_DIR = __dirname;
 const BACKUP_DIR = path.join(COMMANDS_DIR, 'backups');
@@ -32,10 +32,10 @@ function getCommandRegistry() {
 
 const configObject = {
   name: "siyamai",
-  aliases: ["nijhumai", "siyai", "sy"],
-  version: "3.1.0",
-  author: "𝐒𝐈𝐘𝐀𝐌-𝐇𝐀𝐒𝐀𝐍",
-  credits: "𝐒𝐈𝐘𝐀𝐌-𝐇𝐀𝐒𝐀𝐍",
+  aliases: ["nijhumai", "siyai", "smai"],
+  version: "3.2.0",
+  author: "Siam",
+  credits: "Siam",
   role: 0,
   hasPermssion: 0,
   countDown: 2,
@@ -74,6 +74,8 @@ function getAuthorAndStyle() {
 }
 
 async function callAI(messages, isJson = false) {
+  const errors = [];
+
   if (GROQ_API_KEY) {
     try {
       const payload = {
@@ -91,7 +93,9 @@ async function callAI(messages, isJson = false) {
         timeout: 30000
       });
       return res.data.choices[0].message.content;
-    } catch (err) {}
+    } catch (err) {
+      errors.push(`Groq: ${err.response?.status || err.message}`);
+    }
   }
 
   if (GEMINI_API_KEY) {
@@ -100,7 +104,7 @@ async function callAI(messages, isJson = false) {
       const userMsgs = messages.filter(m => m.role !== 'system').map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n');
       const fullPrompt = `${systemMsg}\n\n${userMsgs}`;
       const res = await axios.post(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
         {
           contents: [{ parts: [{ text: fullPrompt }] }],
           generationConfig: isJson ? { responseMimeType: "application/json" } : {}
@@ -108,10 +112,12 @@ async function callAI(messages, isJson = false) {
         { timeout: 30000 }
       );
       return res.data.candidates[0].content.parts[0].text;
-    } catch (err) {}
+    } catch (err) {
+      errors.push(`Gemini: ${err.response?.status || err.message}`);
+    }
   }
 
-  throw new Error("API_KEY_MISSING_OR_FAILED");
+  throw new Error(errors.length ? errors.join(" | ") : "API_KEY_MISSING");
 }
 
 function isBotAdmin(senderID, role = 0) {
@@ -289,7 +295,7 @@ async function processRequest({ api, event, message, role, promptText }) {
   const registry = getCommandRegistry();
 
   if (!GROQ_API_KEY && !GEMINI_API_KEY) {
-    return replyText(api, event, message, box("⚠️ ফাইলের ভেতরে GROQ_API_KEY বা GEMINI_API_KEY বসানো হয়নি! আগে এপিআই কী সেট করো।"));
+    return replyText(api, event, message, box("⚠️ GROQ_API_KEY বা GEMINI_API_KEY এনভায়রনমেন্ট ভ্যারিয়েবলে সেট করা নেই! আগে সঠিক API Key সেট করো।"));
   }
 
   try {
