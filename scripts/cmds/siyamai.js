@@ -2,8 +2,8 @@ const fs = require('fs-extra');
 const path = require('path');
 const axios = require('axios');
 
-const GROQ_API_KEY = "Gsk_eWic7EeigLvWi5sXZfkTWGdyb3FYoV45goGTA0JZKI08I8jnmmaY";
-const GEMINI_API_KEY = "AQ.Ab8RN6JeHWzxzln39dKFtoHH-1AdCPZGiC1RfZPahTmOBY-VQw";
+const GROQ_API_KEY = process.env.GROQ_API_KEY || "Gsk_eWic7EeigLvWi5sXZfkTWGdyb3FYoV45goGTA0JZKI08I8jnmmaY";
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "AQ.Ab8RN6JeHWzxzln39dKFtoHH-1AdCPZGiC1RfZPahTmOBY-VQw";
 
 const COMMANDS_DIR = __dirname;
 const BACKUP_DIR = path.join(COMMANDS_DIR, 'backups');
@@ -20,16 +20,37 @@ function box(text) {
   return `${HEADER}\n\n${text}\n\n${FOOTER}`;
 }
 
-module.exports.config = {
-  name: "ai",
-  aliases: ["siyai", "smai"],
-  version: "3.0.0",
+function getCommandRegistry() {
+  if (global.GoatBot && global.GoatBot.commands) {
+    return global.GoatBot.commands;
+  }
+  if (global.client && global.client.commands) {
+    return global.client.commands;
+  }
+  return new Map();
+}
+
+const configObject = {
+  name: "siyamai",
+  aliases: ["nijhumai", "siyai", "sy"],
+  version: "3.1.0",
+  author: "𝐒𝐈𝐘𝐀𝐌-𝐇𝐀𝐒𝐀𝐍",
+  credits: "𝐒𝐈𝐘𝐀𝐌-𝐇𝐀𝐒𝐀𝐍",
+  role: 0,
   hasPermssion: 0,
-  credits: "Siam",
-  description: "স্বয়ংক্রিয় এআই ব্রেইন এবং ফুল বট কন্ট্রোল সিস্টেম",
+  countDown: 2,
+  cooldowns: 2,
+  category: "system",
   commandCategory: "system",
+  description: {
+    en: "Autonomous AI brain and full bot control system",
+    bn: "স্বয়ংক্রিয় এআই ব্রেইন এবং ফুল বট কন্ট্রোল সিস্টেম"
+  },
   usages: "[বার্তা বা কমান্ড]",
-  cooldowns: 2
+  guide: {
+    en: "{pn} [message or command]",
+    bn: "{pn} [বার্তা বা কমান্ড]"
+  }
 };
 
 function getAuthorAndStyle() {
@@ -39,11 +60,11 @@ function getAuthorAndStyle() {
     const files = fs.readdirSync(COMMANDS_DIR).filter(f => f.endsWith('.js') && f !== path.basename(__filename));
     for (const file of files) {
       const content = fs.readFileSync(path.join(COMMANDS_DIR, file), 'utf8');
-      const creditMatch = content.match(/credits\s*:\s*["'`]([^"'`]+)["'`]/);
+      const creditMatch = content.match(/(?:credits|author)\s*:\s*["'`]([^"'`]+)["'`]/);
       if (creditMatch && creditMatch[1]) {
         authorName = creditMatch[1];
       }
-      if (!styleSample && content.includes('module.exports.config')) {
+      if (!styleSample && (content.includes('module.exports.config') || content.includes('config:'))) {
         styleSample = content.slice(0, 1400);
       }
       if (authorName !== "Siam" && styleSample) break;
@@ -93,9 +114,12 @@ async function callAI(messages, isJson = false) {
   throw new Error("API_KEY_MISSING_OR_FAILED");
 }
 
-function isBotAdmin(senderID) {
-  const adminList = global.config?.ADMINBOT || [];
-  return adminList.includes(String(senderID));
+function isBotAdmin(senderID, role = 0) {
+  if (Number(role) >= 2) return true;
+  const uid = String(senderID);
+  const miraiAdmins = global.config?.ADMINBOT || [];
+  const goatAdmins = global.GoatBot?.config?.adminBot || [];
+  return miraiAdmins.map(String).includes(uid) || goatAdmins.map(String).includes(uid);
 }
 
 function reloadCommandFile(filePath) {
@@ -103,7 +127,13 @@ function reloadCommandFile(filePath) {
     delete require.cache[require.resolve(filePath)];
     const cmd = require(filePath);
     if (cmd && cmd.config && cmd.config.name) {
-      global.client.commands.set(cmd.config.name, cmd);
+      const cmdName = cmd.config.name.toLowerCase();
+      if (global.GoatBot && global.GoatBot.commands) {
+        global.GoatBot.commands.set(cmdName, cmd);
+      }
+      if (global.client && global.client.commands) {
+        global.client.commands.set(cmd.config.name, cmd);
+      }
       return true;
     }
   } catch (e) {
@@ -123,11 +153,11 @@ async function backupFile(filePath) {
 
 async function validateAndRepairCode(rawCode, fileNameHint = "cmd.js") {
   const { authorName, styleSample } = getAuthorAndStyle();
-  const sysPrompt = `You are an expert Node.js Mirai/GoatBot command developer.
+  const sysPrompt = `You are an expert Node.js GoatBot/Mirai command developer.
 Analyze the provided JavaScript command code.
-1. Check syntax, braces, incomplete or missing half-code, or incompatible structure for a Mirai/GoatBot Facebook Messenger bot (module.exports.config and module.exports.run = async function({ api, event, args, Users, Threads })).
+1. Check syntax, braces, incomplete or missing half-code, or incompatible structure for a GoatBot/Mirai Facebook Messenger bot (module.exports = { config: { name, ... }, onStart: async function({ api, event, args, message }) {} } or module.exports.run).
 2. Complete missing parts or rewrite broken/foreign-bot code so it runs cleanly without errors or restart issues.
-3. Set "credits" in config to "${authorName}".
+3. Set "author" and "credits" in config to "${authorName}".
 4. Match the formatting and design style of existing bot commands:
 ${styleSample}
 5. Do not include comments in the returned code. Return ONLY raw valid JavaScript code with no markdown fences.`;
@@ -151,7 +181,8 @@ async function scanAllCommands(autoFix = false) {
       new Function(code);
       delete require.cache[require.resolve(fullPath)];
       const mod = require(fullPath);
-      if (!mod.config || !mod.config.name || typeof mod.run !== 'function') {
+      const hasEntry = typeof mod?.onStart === 'function' || typeof mod?.run === 'function' || typeof mod?.onChat === 'function' || typeof mod?.handleEvent === 'function';
+      if (!mod || !mod.config || !mod.config.name || !hasEntry) {
         throw new Error("Invalid module structure");
       }
     } catch (err) {
@@ -194,17 +225,24 @@ async function fetchLiveWeather(query) {
   return null;
 }
 
-module.exports.onLoad = function({ api }) {
+function startAutoCheck() {
   if (autoCheckInterval) clearInterval(autoCheckInterval);
   autoCheckInterval = setInterval(async () => {
     try {
       await scanAllCommands(true);
     } catch (e) {}
   }, 10 * 60 * 1000);
-};
+}
 
-module.exports.handleEvent = async function({ api, event }) {
-  const { threadID, senderID, body, messageID, messageReply } = event;
+async function replyText(api, event, message, text) {
+  if (message && typeof message.reply === 'function') {
+    return message.reply(text);
+  }
+  return api.sendMessage(text, event.threadID, event.messageID);
+}
+
+async function handleIncomingEvent({ api, event, message, role }) {
+  const { threadID, senderID, body, messageReply } = event;
   if (!body || senderID === api.getCurrentUserID()) return;
 
   const now = Date.now();
@@ -212,17 +250,17 @@ module.exports.handleEvent = async function({ api, event }) {
   const recent = userSpam.filter(t => now - t < 10000);
   recent.push(now);
   spamTracker.set(senderID, recent);
-  if (recent.length > 6 && !isBotAdmin(senderID)) {
-    return api.sendMessage(box("এই! এত স্প্যাম করিস ক্যান? একটু থাম, নাইলে ব্লক খাবি কিন্তু! 😒"), threadID, messageID);
+  if (recent.length > 6 && !isBotAdmin(senderID, role)) {
+    return replyText(api, event, message, box("এই! এত স্প্যাম করিস ক্যান? একটু থাম, নাইলে ব্লক খাবি কিন্তু! 😒"));
   }
 
-  const prefix = global.config?.PREFIX || "/";
+  const prefix = global.GoatBot?.config?.prefix || global.config?.PREFIX || "/";
   if (body.startsWith(prefix)) {
     const cmdName = body.slice(prefix.length).trim().split(/\s+/)[0].toLowerCase();
     commandUsage.set(cmdName, (commandUsage.get(cmdName) || 0) + 1);
   }
 
-  const triggers = ["ai", "siyai", "smai"];
+  const triggers = ["siyamai", "nijhumai", "siyai", "smai"];
   const lowerBody = body.trim().toLowerCase();
   const isTriggered = triggers.some(t => lowerBody === t || lowerBody.startsWith(t + " "));
   const isReplyToBot = messageReply && messageReply.senderID === api.getCurrentUserID();
@@ -242,20 +280,16 @@ module.exports.handleEvent = async function({ api, event }) {
     }
   }
 
-  return processRequest({ api, event, promptText });
-};
+  return processRequest({ api, event, message, role, promptText });
+}
 
-module.exports.run = async function({ api, event, args }) {
-  const promptText = args.join(" ").trim() || "হ্যালো";
-  return processRequest({ api, event, promptText });
-};
-
-async function processRequest({ api, event, promptText }) {
-  const { threadID, senderID, messageID, messageReply } = event;
-  const admin = isBotAdmin(senderID);
+async function processRequest({ api, event, message, role, promptText }) {
+  const { threadID, senderID, messageReply } = event;
+  const admin = isBotAdmin(senderID, role);
+  const registry = getCommandRegistry();
 
   if (!GROQ_API_KEY && !GEMINI_API_KEY) {
-    return api.sendMessage(box("⚠️ ফাইলের ভেতরে GROQ_API_KEY বা GEMINI_API_KEY বসানো হয়নি! আগে এপিআই কী সেট করো।"), threadID, messageID);
+    return replyText(api, event, message, box("⚠️ ফাইলের ভেতরে GROQ_API_KEY বা GEMINI_API_KEY বসানো হয়নি! আগে এপিআই কী সেট করো।"));
   }
 
   try {
@@ -269,7 +303,7 @@ Possible intents:
 2. "FIX_COMMANDS": User wants to fix broken command files automatically.
 3. "SEARCH_COMMANDS": User wants to search/count commands starting with a letter or keyword (extract "query").
 4. "CREATE_COMMAND": User wants to create and add a new command file (e.g. video file, caption file, media file, jokes) (extract "description" and 2-3 character "shortName").
-5. "INSTALL_REPLIED": User replied to code/file content and wants to add/install it to the bot.
+5. "INSTALL_REPLIED": User replied to code/file content and wants it added/installed to the bot.
 6. "REPAIR_REPLIED_LINK": User replied to code/file content and wants it fixed and returned as a link (or directly added if requested, extract "shouldAdd": boolean).
 7. "DELETE_TEMP": User wants to temporarily delete/remove a command until restart (extract "target").
 8. "UNLOAD_ALL": User wants to unload all other commands except this AI file.
@@ -277,7 +311,8 @@ Possible intents:
 10. "REMOVE_ADMIN": User wants to remove someone or self from bot admin (extract "targetUid" or "self").
 11. "SUPPORT_MEDIA": User asks for a video or YouTube song using existing bot commands (extract "mediaType": "video"|"music", "query").
 12. "STATS": User wants command usage statistics or total command count.
-13. "CHAT": Normal human conversation, weather, news, jokes, flirting, anger, etc.
+13. "GET_FILE_CODE": User asks to see/get the raw source code of a specific command file (extract "target").
+14. "CHAT": Normal human conversation, weather, news, jokes, flirting, anger, etc.
 
 Return JSON: {"intent": "...", "query": "...", "description": "...", "shortName": "...", "shouldAdd": false, "target": "...", "mediaType": "...", "targetUid": "..."}`;
 
@@ -290,36 +325,53 @@ Return JSON: {"intent": "...", "query": "...", "description": "...", "shortName"
     const adminOnlyIntents = [
       "CHECK_COMMANDS", "FIX_COMMANDS", "CREATE_COMMAND",
       "INSTALL_REPLIED", "REPAIR_REPLIED_LINK", "DELETE_TEMP",
-      "UNLOAD_ALL", "RELOAD_ALL", "REMOVE_ADMIN"
+      "UNLOAD_ALL", "RELOAD_ALL", "REMOVE_ADMIN", "GET_FILE_CODE"
     ];
 
     if (adminOnlyIntents.includes(parsed.intent) && !admin) {
-      return api.sendMessage(box("এই কাজগুলা শুধু আমার বসের (বট অ্যাডমিন) জন্য! তোর পারমিশন নাই, সাধারণ কথা বল। 😏"), threadID, messageID);
+      return replyText(api, event, message, box("এই কাজগুলা শুধু আমার বসের (বট অ্যাডমিন) জন্য! তোর পারমিশন নাই, সাধারণ কথা বল। 😏"));
     }
 
     switch (parsed.intent) {
+      case "GET_FILE_CODE": {
+        const cleanName = String(parsed.target || "").replace(/\.js$/i, "").replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase();
+        if (!cleanName) {
+          return replyText(api, event, message, box("❌ কোন কমান্ড ফাইলের কোড চাচ্ছো তার নাম বলো!"));
+        }
+        const filePath = path.join(COMMANDS_DIR, `${cleanName}.js`);
+        if (!fs.existsSync(filePath)) {
+          return replyText(api, event, message, box(`❌ "${cleanName}.js" ফাইলটি খুঁজে পাওয়া যায়নি!`));
+        }
+        const rawContent = fs.readFileSync(filePath, 'utf8');
+        if (rawContent.length <= 3800) {
+          return replyText(api, event, message, rawContent);
+        }
+        const link = await uploadPastebinLink(rawContent);
+        return replyText(api, event, message, link ? link : rawContent.slice(0, 3800));
+      }
+
       case "CHECK_COMMANDS": {
         const res = await scanAllCommands(false);
         if (res.broken.length === 0) {
-          return api.sendMessage(box(`✅ সব ঠিক আছে! মোট ${res.total}টি কমান্ড চেক করা হয়েছে, কোনো সমস্যা পাওয়া যায়নি।`), threadID, messageID);
+          return replyText(api, event, message, box(`✅ সব ঠিক আছে! মোট ${res.total}টি কমান্ড চেক করা হয়েছে, কোনো সমস্যা পাওয়া যায়নি।`));
         }
         const list = res.broken.map((b, i) => `${i + 1}. ${b.file} (${b.error})`).join('\n');
-        return api.sendMessage(box(`⚠️ মোট ${res.total}টি ফাইলের মধ্যে ${res.broken.length}টিতে সমস্যা পাওয়া গেছে:\n\n${list}\n\nঠিক করতে বললে এখনই ঠিক করে দিচ্ছি!`), threadID, messageID);
+        return replyText(api, event, message, box(`⚠️ মোট ${res.total}টি ফাইলের মধ্যে ${res.broken.length}টিতে সমস্যা পাওয়া গেছে:\n\n${list}\n\nঠিক করতে বললে এখনই ঠিক করে দিচ্ছি!`));
       }
 
       case "FIX_COMMANDS": {
         const res = await scanAllCommands(true);
         if (res.broken.length === 0) {
-          return api.sendMessage(box("✅ কোনো ফাইলেই সমস্যা নেই, সব আগে থেকেই ঠিক আছে!"), threadID, messageID);
+          return replyText(api, event, message, box("✅ কোনো ফাইলেই সমস্যা নেই, সব আগে থেকেই ঠিক আছে!"));
         }
-        return api.sendMessage(box(`🛠️ সফলভাবে ${res.fixedList.length}টি ফাইল মেরামত করে রিস্টার্ট ছাড়াই লোড করা হয়েছে:\n- ${res.fixedList.join('\n- ')}`), threadID, messageID);
+        return replyText(api, event, message, box(`🛠️ সফলভাবে ${res.fixedList.length}টি ফাইল মেরামত করে রিস্টার্ট ছাড়াই লোড করা হয়েছে:\n- ${res.fixedList.join('\n- ')}`));
       }
 
       case "SEARCH_COMMANDS": {
         const q = (parsed.query || "").toLowerCase();
-        const allCmds = Array.from(global.client.commands.keys());
-        const matched = q ? allCmds.filter(c => c.toLowerCase().startsWith(q) || c.toLowerCase().includes(q)) : allCmds;
-        return api.sendMessage(box(`📂 "${q || 'সব'}" দিয়ে মোট ${matched.length}টি কমান্ড পাওয়া গেছে:\n${matched.join(', ') || 'কিছুই পাওয়া যায়নি'}`), threadID, messageID);
+        const allCmds = Array.from(registry.keys());
+        const matched = q ? allCmds.filter(c => String(c).toLowerCase().startsWith(q) || String(c).toLowerCase().includes(q)) : allCmds;
+        return replyText(api, event, message, box(`📂 "${q || 'সব'}" দিয়ে মোট ${matched.length}টি কমান্ড পাওয়া গেছে:\n${matched.join(', ') || 'কিছুই পাওয়া যায়নি'}`));
       }
 
       case "CREATE_COMMAND": {
@@ -327,11 +379,12 @@ Return JSON: {"intent": "...", "query": "...", "description": "...", "shortName"
         let shortName = (parsed.shortName || "cmd").replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 3);
         if (shortName.length < 2) shortName = "cm" + Math.floor(Math.random() * 9);
 
-        const genPrompt = `Write a complete, working Node.js command file for a Facebook Messenger Mirai/GoatBot bot.
+        const genPrompt = `Write a complete, working Node.js command file for a Facebook Messenger GoatBot/Mirai bot.
 Task: ${parsed.description || promptText}
 Requirements:
 - config.name MUST be "${shortName}" (2 or 3 characters only)
-- config.credits MUST be "${authorName}"
+- config.author and config.credits MUST be "${authorName}"
+- Include config.name, onStart: async function({ api, event, args, message }) {} AND module.exports.run = async function({ api, event, args }) {}
 - Follow this exact coding style and design structure:
 ${styleSample}
 - Handle errors gracefully without crashing.
@@ -343,19 +396,19 @@ ${styleSample}
         fs.writeFileSync(filePath, code, 'utf8');
         const loaded = reloadCommandFile(filePath);
         if (loaded) {
-          return api.sendMessage(box(`✅ নতুন কমান্ড "${shortName}.js" তৈরি করে বটে সফলভাবে অ্যাড করা হয়েছে!`), threadID, messageID);
+          return replyText(api, event, message, box(`✅ নতুন কমান্ড "${shortName}.js" তৈরি করে বটে সফলভাবে অ্যাড করা হয়েছে!`));
         } else {
           await backupFile(filePath);
           const repaired = await validateAndRepairCode(code, `${shortName}.js`);
           fs.writeFileSync(filePath, repaired, 'utf8');
           reloadCommandFile(filePath);
-          return api.sendMessage(box(`✅ নতুন কমান্ড "${shortName}.js" তৈরি ও অটো-ফিক্স করে অ্যাড করা হয়েছে!`), threadID, messageID);
+          return replyText(api, event, message, box(`✅ নতুন কমান্ড "${shortName}.js" তৈরি ও অটো-ফিক্স করে অ্যাড করা হয়েছে!`));
         }
       }
 
       case "INSTALL_REPLIED": {
         if (!messageReply || !messageReply.body) {
-          return api.sendMessage(box("❌ যে কোড বা ফাইলটি অ্যাড করতে চাও সেটিতে রিপ্লাই দিয়ে বলো!"), threadID, messageID);
+          return replyText(api, event, message, box("❌ যে কোড বা ফাইলটি অ্যাড করতে চাও সেটিতে রিপ্লাই দিয়ে বলো!"));
         }
         const fixedCode = await validateAndRepairCode(messageReply.body, "cmd.js");
         const nameMatch = fixedCode.match(/name\s*:\s*["'`]([^"'`]+)["'`]/);
@@ -365,12 +418,12 @@ ${styleSample}
         if (fs.existsSync(filePath)) await backupFile(filePath);
         fs.writeFileSync(filePath, fixedCode, 'utf8');
         reloadCommandFile(filePath);
-        return api.sendMessage(box(`✅ ফাইলটি যাচাই ও তোমার বটের উপযোগী করে "${cmdName}.js" নামে সফলভাবে ইনস্টল করা হয়েছে!`), threadID, messageID);
+        return replyText(api, event, message, box(`✅ ফাইলটি যাচাই ও তোমার বটের উপযোগী করে "${cmdName}.js" নামে সফলভাবে ইনস্টল করা হয়েছে!`));
       }
 
       case "REPAIR_REPLIED_LINK": {
         if (!messageReply || !messageReply.body) {
-          return api.sendMessage(box("❌ যে ফাইলের কোড ঠিক করতে চাও সেটিতে রিপ্লাই দাও!"), threadID, messageID);
+          return replyText(api, event, message, box("❌ যে ফাইলের কোড ঠিক করতে চাও সেটিতে রিপ্লাই দাও!"));
         }
         const fixedCode = await validateAndRepairCode(messageReply.body, "fix.js");
         if (parsed.shouldAdd) {
@@ -381,88 +434,104 @@ ${styleSample}
           if (fs.existsSync(filePath)) await backupFile(filePath);
           fs.writeFileSync(filePath, fixedCode, 'utf8');
           reloadCommandFile(filePath);
-          return api.sendMessage(box(`✅ কোডটি ঠিক করে সরাসরি "${cmdName}.js" হিসেবে বটে অ্যাড করে দিয়েছি!`), threadID, messageID);
+          return replyText(api, event, message, box(`✅ কোডটি ঠিক করে সরাসরি "${cmdName}.js" হিসেবে বটে অ্যাড করে দিয়েছি!`));
         }
         const link = await uploadPastebinLink(fixedCode);
         if (link) {
-          return api.sendMessage(box(`✅ তোমার ফাইলটি সম্পূর্ণ ঠিক করা হয়েছে! লিংক থেকে দেখে নাও:\n${link}`), threadID, messageID);
+          return replyText(api, event, message, box(`✅ তোমার ফাইলটি সম্পূর্ণ ঠিক করা হয়েছে! লিংক থেকে দেখে নাও:\n${link}`));
         } else {
-          return api.sendMessage(box(`✅ ফাইল ঠিক করা হয়েছে:\n\n${fixedCode.slice(0, 3200)}`), threadID, messageID);
+          return replyText(api, event, message, box(`✅ ফাইল ঠিক করা হয়েছে:\n\n${fixedCode.slice(0, 3200)}`));
         }
       }
 
       case "DELETE_TEMP": {
         const target = (parsed.target || "").toLowerCase().trim();
         let foundKey = null;
-        for (const key of global.client.commands.keys()) {
-          if (key.toLowerCase() === target) {
+        for (const key of registry.keys()) {
+          if (String(key).toLowerCase() === target) {
             foundKey = key;
             break;
           }
         }
         if (!foundKey) {
-          return api.sendMessage(box(`❌ "${target}" নামে কোনো কমান্ড চালু নেই।`), threadID, messageID);
+          return replyText(api, event, message, box(`❌ "${target}" নামে কোনো কমান্ড চালু নেই।`));
         }
-        unloadedCommands.set(foundKey, global.client.commands.get(foundKey));
-        global.client.commands.delete(foundKey);
-        return api.sendMessage(box(`🗑️ "${foundKey}" কমান্ডটি সাময়িকভাবে ডিলিট করা হয়েছে। রিস্টার্ট দিলে বা লোড করতে বললে আবার চলে আসবে!`), threadID, messageID);
+        unloadedCommands.set(foundKey, registry.get(foundKey));
+        registry.delete(foundKey);
+        return replyText(api, event, message, box(`🗑️ "${foundKey}" কমান্ডটি সাময়িকভাবে ডিলিট করা হয়েছে। রিস্টার্ট দিলে বা লোড করতে বললে আবার চলে আসবে!`));
       }
 
       case "UNLOAD_ALL": {
-        const selfName = module.exports.config.name;
+        const selfName = configObject.name;
         let count = 0;
-        for (const [key, val] of global.client.commands.entries()) {
-          if (key !== selfName) {
+        for (const [key, val] of registry.entries()) {
+          if (String(key).toLowerCase() !== selfName) {
             unloadedCommands.set(key, val);
-            global.client.commands.delete(key);
+            registry.delete(key);
             count++;
           }
         }
-        return api.sendMessage(box(`🔒 সব কমান্ড (${count}টি) আনলোড করা হয়েছে! এখন শুধু আমি একাই সচল আছি।`), threadID, messageID);
+        return replyText(api, event, message, box(`🔒 সব কমান্ড (${count}টি) আনলোড করা হয়েছে! এখন শুধু আমি একাই সচল আছি।`));
       }
 
       case "RELOAD_ALL": {
         for (const [key, val] of unloadedCommands.entries()) {
-          global.client.commands.set(key, val);
+          registry.set(key, val);
         }
         unloadedCommands.clear();
         const files = fs.readdirSync(COMMANDS_DIR).filter(f => f.endsWith('.js'));
         for (const f of files) {
           reloadCommandFile(path.join(COMMANDS_DIR, f));
         }
-        return api.sendMessage(box("🔓 সব কমান্ড আবার লোড করা হয়েছে! এখন সব আগের মতো কাজ করবে।"), threadID, messageID);
+        return replyText(api, event, message, box("🔓 সব কমান্ড আবার লোড করা হয়েছে! এখন সব আগের মতো কাজ করবে।"));
       }
 
       case "REMOVE_ADMIN": {
         const targetUid = parsed.targetUid === "self" || !parsed.targetUid ? String(senderID) : String(parsed.targetUid).replace(/[^0-9]/g, '');
-        const idx = global.config.ADMINBOT.indexOf(targetUid);
-        if (idx !== -1) {
-          global.config.ADMINBOT.splice(idx, 1);
+        let removed = false;
+        if (Array.isArray(global.config?.ADMINBOT)) {
+          const idx = global.config.ADMINBOT.map(String).indexOf(targetUid);
+          if (idx !== -1) {
+            global.config.ADMINBOT.splice(idx, 1);
+            removed = true;
+          }
+        }
+        if (Array.isArray(global.GoatBot?.config?.adminBot)) {
+          const gIdx = global.GoatBot.config.adminBot.map(String).indexOf(targetUid);
+          if (gIdx !== -1) {
+            global.GoatBot.config.adminBot.splice(gIdx, 1);
+            removed = true;
+          }
+        }
+        if (removed) {
           if (global.configPath && fs.existsSync(global.configPath)) {
             const cfg = require(global.configPath);
             cfg.ADMINBOT = global.config.ADMINBOT;
             fs.writeFileSync(global.configPath, JSON.stringify(cfg, null, 2), 'utf8');
           }
-          return api.sendMessage(box(`✅ UID ${targetUid} কে অ্যাডমিন লিস্ট থেকে সরিয়ে দেওয়া হয়েছে!`), threadID, messageID);
+          return replyText(api, event, message, box(`✅ UID ${targetUid} কে অ্যাডমিন লিস্ট থেকে সরিয়ে দেওয়া হয়েছে!`));
         }
-        return api.sendMessage(box("⚠️ এই UID অ্যাডমিন লিস্টে পাওয়া যায়নি।"), threadID, messageID);
+        return replyText(api, event, message, box("⚠️ এই UID অ্যাডমিন লিস্টে পাওয়া যায়নি।"));
       }
 
       case "SUPPORT_MEDIA": {
         const mediaCmdName = parsed.mediaType === "music" ? "sing" : "video";
-        const targetCmd = global.client.commands.get(mediaCmdName) || global.client.commands.get("ytb") || global.client.commands.get("music");
+        const targetCmd = registry.get(mediaCmdName) || registry.get("ytb") || registry.get("music");
+        const qArgs = (parsed.query || promptText).split(/\s+/);
+        if (targetCmd && typeof targetCmd.onStart === 'function') {
+          return targetCmd.onStart({ api, event, args: qArgs, message, role });
+        }
         if (targetCmd && typeof targetCmd.run === 'function') {
-          const qArgs = (parsed.query || promptText).split(/\s+/);
           return targetCmd.run({ api, event, args: qArgs });
         }
-        return api.sendMessage(box("❌ ভিডিও বা গান দেওয়ার সাপোর্টিং কমান্ড ফোল্ডারে খুঁজে পাওয়া যায়নি!"), threadID, messageID);
+        return replyText(api, event, message, box("❌ ভিডিও বা গান দেওয়ার সাপোর্টিং কমান্ড ফোল্ডারে খুঁজে পাওয়া যায়নি!"));
       }
 
       case "STATS": {
-        const totalCmds = global.client.commands.size;
+        const totalCmds = registry.size;
         const sorted = Array.from(commandUsage.entries()).sort((a, b) => b[1] - a[1]).slice(0, 5);
         const topText = sorted.length ? sorted.map(([k, v]) => `• ${k}: ${v} বার`).join('\n') : "এখনো কোনো রেকর্ড নেই";
-        return api.sendMessage(box(`📊 বট স্ট্যাটাস:\n• মোট সক্রিয় কমান্ড: ${totalCmds}টি\n• আনলোড করা কমান্ড: ${unloadedCommands.size}টি\n• সবচেয়ে বেশি ব্যবহৃত:\n${topText}`), threadID, messageID);
+        return replyText(api, event, message, box(`📊 বট স্ট্যাটাস:\n• মোট সক্রিয় কমান্ড: ${totalCmds}টি\n• আনলোড করা কমান্ড: ${unloadedCommands.size}টি\n• সবচেয়ে বেশি ব্যবহৃত:\n${topText}`));
       }
 
       case "CHAT":
@@ -495,16 +564,41 @@ ${styleSample}
         if (history.length > 20) history.splice(0, history.length - 20);
         memoryStore.set(threadID, history);
 
-        return api.sendMessage(box(reply), threadID, messageID);
+        return replyText(api, event, message, box(reply));
       }
     }
   } catch (err) {
-    return api.sendMessage(box(`উফ! মাথাটা একটু হ্যাং মারছে (${err.message}), আবার বলো তো! 😵`), threadID, messageID);
+    return replyText(api, event, message, box(`উফ! মাথাটা একটু হ্যাং মারছে (${err.message}), আবার বলো তো! 😵`));
   }
 }
 
-module.exports.handleReply = async function({ api, event }) {
-  const { body, senderID } = event;
-  if (!body || senderID === api.getCurrentUserID()) return;
-  return processRequest({ api, event, promptText: body.trim() });
+module.exports = {
+  config: configObject,
+  onLoad: function ({ api }) {
+    startAutoCheck();
+  },
+  onStart: async function ({ api, event, args, message, role }) {
+    const promptText = (args && args.length ? args.join(" ") : "").trim() || "হ্যালো";
+    return processRequest({ api, event, message, role, promptText });
+  },
+  onChat: async function ({ api, event, message, role }) {
+    return handleIncomingEvent({ api, event, message, role });
+  },
+  onReply: async function ({ api, event, message, role }) {
+    const { body, senderID } = event;
+    if (!body || senderID === api.getCurrentUserID()) return;
+    return processRequest({ api, event, message, role, promptText: body.trim() });
+  },
+  run: async function ({ api, event, args }) {
+    const promptText = (args && args.length ? args.join(" ") : "").trim() || "হ্যালো";
+    return processRequest({ api, event, promptText });
+  },
+  handleEvent: async function ({ api, event }) {
+    return handleIncomingEvent({ api, event });
+  },
+  handleReply: async function ({ api, event }) {
+    const { body, senderID } = event;
+    if (!body || senderID === api.getCurrentUserID()) return;
+    return processRequest({ api, event, promptText: body.trim() });
+  }
 };
