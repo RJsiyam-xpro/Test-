@@ -12,10 +12,12 @@ const pendingFileFixes = new Map();
 const BRAND_MODEL_NAME = "SIYAM-NIJHUM AI";
 const HEADER_BLOCK = "👑 𝐒𝐈𝐘𝐀𝐌-𝐇𝐀𝐒𝐀𝐍 👑\n───────────────";
 const FOOTER_BLOCK = "───────────────\n🧚‍♀️ 𝐍𝗜𝗝𝗛𝗨𝗠 𝗖𝗛𝗔𝗧𝗕𝗢𝗧";
+const PROTECTED_CMDS = ["siyamai", "nijhumai", "help", "cmd"];
 
 const IDENTITY_CORE =
-  `You are ${BRAND_MODEL_NAME}, an advanced autonomous AI system. ` +
-  `Respond naturally in the user's language (Bangla, Banglish, or English).`;
+  `You are ${BRAND_MODEL_NAME}, an advanced autonomous AI system for GoatBot. ` +
+  `Respond naturally, concisely, and clearly in the user's language (Bangla, Banglish, or English). ` +
+  `Never generate huge walls of text unless explicitly asked.`;
 
 function wrapWithFrame(bodyText) {
   const cleanBody = String(bodyText || "").trim();
@@ -89,11 +91,17 @@ function hotLoadCommand(filePath) {
   delete require.cache[require.resolve(filePath)];
   const cmdModule = require(filePath);
   if (!cmdModule?.config?.name || typeof cmdModule.onStart !== "function") {
-    throw new Error("Generated module is missing valid config.name or onStart function.");
+    throw new Error("Invalid GoatBot module structure.");
   }
 
   const cmdName = cmdModule.config.name.toLowerCase();
   if (global.GoatBot?.commands) {
+    const oldCmd = global.GoatBot.commands.get(cmdName);
+    if (oldCmd?.config?.aliases && global.GoatBot?.aliases) {
+      for (const oldAlias of oldCmd.config.aliases) {
+        global.GoatBot.aliases.delete(oldAlias.toLowerCase());
+      }
+    }
     global.GoatBot.commands.set(cmdName, cmdModule);
   }
   if (Array.isArray(cmdModule.config.aliases) && global.GoatBot?.aliases) {
@@ -125,19 +133,23 @@ function hotUnloadCommand(cmdName) {
 
 async function detectUserIntent(userPrompt, activeKey) {
   const routerPrompt =
-    `You are the intent classifier for ${BRAND_MODEL_NAME}. Analyze the user's message (in Bangla, Banglish, or English) and classify what action they want.\n` +
-    `Return ONLY a valid JSON object with one of these exact schemas:\n` +
-    `1. Create, build, make, or add a bot command/script file:\n` +
-    `   {"action":"create_cmd","spec":"detailed specification of the command to build"}\n` +
+    `You are the intent classifier for ${BRAND_MODEL_NAME} on a Node.js GoatBot server.\n` +
+    `Analyze the user's message (in Bangla, Banglish, or English) and return ONLY a valid JSON object matching one of these exact schemas:\n` +
+    `1. Create, build, make, or add a new bot command file:\n` +
+    `   {"action":"create_cmd","name":"optional_command_name","spec":"detailed specification of the command"}\n` +
     `2. Delete, remove, or unload an existing bot command:\n` +
     `   {"action":"delete_cmd","target":"command_name_without_js"}\n` +
-    `3. Check or inspect an existing command file for bugs/issues:\n` +
+    `3. Check ALL command files in the folder to find which files have problems/errors:\n` +
+    `   {"action":"check_all_files"}\n` +
+    `4. Check or inspect ONE specific command file for problems/errors:\n` +
     `   {"action":"check_file","target":"command_name_without_js"}\n` +
-    `4. Fix/repair issues in a command file:\n` +
-    `   {"action":"fix_file","target":"command_name_without_js","instruction":"optional specific fix instruction"}\n` +
-    `5. List installed/loaded bot commands:\n` +
+    `5. Fix, repair, or update a specific command file directly (including requests like "if X has any issue, fix it"):\n` +
+    `   {"action":"fix_file","target":"command_name_without_js","instruction":"specific fix or update instruction"}\n` +
+    `6. Reload one or all existing command files into live memory:\n` +
+    `   {"action":"reload_cmd","target":"command_name_or_all"}\n` +
+    `7. List installed command files:\n` +
     `   {"action":"list_cmds"}\n` +
-    `6. Normal chat, questions, or anything else:\n` +
+    `8. Normal chat, questions, or anything else:\n` +
     `   {"action":"chat"}\n` +
     `Output ONLY raw JSON. No explanation.`;
 
@@ -165,16 +177,19 @@ async function detectUserIntent(userPrompt, activeKey) {
   return extractJsonObject(raw) || { action: "chat" };
 }
 
-async function buildAndLoadCommand(spec, activeKey) {
+async function buildAndLoadCommand(spec, preferredName, activeKey) {
+  const nameHint = sanitizeFileName(preferredName);
   const builderSystemPrompt =
-    `You are ${BRAND_MODEL_NAME} Autonomous Command Compiler. ` +
-    `Generate a complete, valid, production-ready Node.js GoatBot command file based on the user's specification.\n` +
+    `You are ${BRAND_MODEL_NAME} Autonomous GoatBot Command Compiler (Node.js).\n` +
+    `Generate a complete, valid, production-ready Node.js GoatBot v2 command file.\n` +
     `STRICT RULES:\n` +
-    `1. Output ONLY raw JavaScript code. Do NOT include markdown fences, explanations, or extra text.\n` +
-    `2. Export an object with "config" and "onStart: async function ({ api, event, args, message, usersData, threadsData })".\n` +
-    `3. Choose a clean lowercase alphanumeric config.name matching the requested command.\n` +
-    `4. Only use Node.js built-ins (os, fs, path, crypto, util, perf_hooks, child_process, dns, tls, net) or common packages (axios, fs-extra, canvas).\n` +
-    `5. Handle all errors gracefully and send error messages in English.`;
+    `1. Output ONLY raw JavaScript code. NEVER output Python, markdown fences, or explanations.\n` +
+    `2. Export module.exports = { config: { name, aliases, version, author: "SIYAM-HASAN", countDown, role, shortDescription, longDescription, category, guide }, onStart: async function ({ api, event, args, message, usersData, threadsData }) {} }.\n` +
+    `3. If interactive reply selection is needed, also include onReply: async function ({ api, event, message, Reply }) and register global.GoatBot.onReply.set(sentMsg.messageID, { commandName: this.config.name, messageID: sentMsg.messageID, author: event.senderID, ... }).\n` +
+    `4. Wrap all user-facing bot replies with header "👑 𝐒𝐈𝐘𝐀𝐌-𝐇𝐀𝐒𝐀𝐍 👑\\n───────────────\\n" and footer "\\n───────────────\\n🧚‍♀️ 𝐍𝗜𝗝𝗛𝗨𝗠 𝗖𝗛𝗔𝗧𝗕𝗢𝗧".\n` +
+    `5. ${nameHint ? `Use config.name = "${nameHint}".` : "Choose a clean lowercase alphanumeric config.name."}\n` +
+    `6. Only use Node.js built-ins or common packages (axios, fs-extra, canvas).\n` +
+    `7. Handle all errors cleanly with try/catch.`;
 
   const res = await axios.post(
     "https://api.groq.com/openai/v1/chat/completions",
@@ -185,7 +200,7 @@ async function buildAndLoadCommand(spec, activeKey) {
         { role: "user", content: spec }
       ],
       temperature: 0.2,
-      max_tokens: 2500
+      max_tokens: 3000
     },
     {
       headers: {
@@ -207,33 +222,70 @@ async function buildAndLoadCommand(spec, activeKey) {
     parsedCmd = require(tempPath);
   } catch (syntaxErr) {
     await fs.remove(tempPath).catch(() => {});
-    throw new Error(`Syntax validation failed: ${syntaxErr.message}`);
+    throw new Error(`Syntax error: ${syntaxErr.message}`);
   }
 
-  const finalName = sanitizeFileName(parsedCmd?.config?.name || "");
+  const finalName = nameHint || sanitizeFileName(parsedCmd?.config?.name || "");
 
   if (!finalName || typeof parsedCmd?.onStart !== "function") {
     await fs.remove(tempPath).catch(() => {});
-    throw new Error("Compiled code did not export a valid GoatBot command.");
+    throw new Error("Invalid GoatBot command export.");
   }
 
-  if (["siyamai", "nijhumai"].includes(finalName)) {
+  if (PROTECTED_CMDS.includes(finalName)) {
     await fs.remove(tempPath).catch(() => {});
-    throw new Error("Core system command cannot be overwritten.");
+    throw new Error("Protected command cannot be overwritten.");
   }
 
   delete require.cache[require.resolve(tempPath)];
   const finalPath = path.join(cmdsDir, `${finalName}.js`);
   await fs.move(tempPath, finalPath, { overwrite: true });
 
-  const loadedName = hotLoadCommand(finalPath);
-  return loadedName;
+  return hotLoadCommand(finalPath);
 }
 
-async function inspectCommandFile(targetName, activeKey) {
+function quickStaticCheckFile(filePath) {
+  const fileName = path.basename(filePath);
+  try {
+    const code = fs.readFileSync(filePath, "utf8");
+    new Function(code);
+    delete require.cache[require.resolve(filePath)];
+    const mod = require(filePath);
+    if (!mod || typeof mod !== "object") {
+      return { fileName, hasIssue: true, reason: "module.exports সঠিক অবজেক্ট নয়।" };
+    }
+    if (!mod.config || !mod.config.name) {
+      return { fileName, hasIssue: true, reason: "config বা config.name অনুপস্থিত।" };
+    }
+    if (typeof mod.onStart !== "function") {
+      return { fileName, hasIssue: true, reason: "onStart ফাংশন পাওয়া যায়নি।" };
+    }
+    return { fileName, hasIssue: false, reason: "" };
+  } catch (err) {
+    return { fileName, hasIssue: true, reason: err.message };
+  }
+}
+
+async function scanAllCommandFiles() {
+  const files = (await fs.readdir(cmdsDir))
+    .filter((f) => f.endsWith(".js") && !f.startsWith("_temp"))
+    .sort();
+
+  const brokenFiles = [];
+  for (const file of files) {
+    const fullPath = path.join(cmdsDir, file);
+    const res = quickStaticCheckFile(fullPath);
+    if (res.hasIssue) {
+      brokenFiles.push(file);
+    }
+  }
+  return brokenFiles;
+}
+
+async function inspectSingleFileConcise(targetName, activeKey) {
   const cleanTarget = sanitizeFileName(targetName);
   if (!cleanTarget) {
-    return { found: false, message: "কোন ফাইল চেক করতে হবে তা বোঝা যায়নি।" };
+    return { found: false, message: "কোন ফাইল চেক করতে হবে তার নাম দিন।" };
   }
 
   const filePath = path.join(cmdsDir, `${cleanTarget}.js`);
@@ -241,21 +293,22 @@ async function inspectCommandFile(targetName, activeKey) {
     return { found: false, message: `${cleanTarget}.js ফাইলটি পাওয়া যায়নি।` };
   }
 
-  const code = await fs.readFile(filePath, "utf8");
-  let syntaxIssue = null;
-  try {
-    new Function(code);
-  } catch (err) {
-    syntaxIssue = err.message;
+  const staticRes = quickStaticCheckFile(filePath);
+  if (staticRes.hasIssue) {
+    return {
+      found: true,
+      fileName: `${cleanTarget}.js`,
+      hasIssues: true,
+      summary: staticRes.reason
+    };
   }
 
+  const code = await fs.readFile(filePath, "utf8");
   const auditPrompt =
-    `You are a strict Node.js & GoatBot code auditor. Inspect the following command file (${cleanTarget}.js).\n` +
-    `Runtime/Pre-check syntax note: ${syntaxIssue || "None"}\n` +
-    `Return ONLY valid JSON with this exact schema:\n` +
-    `{"hasIssues":true,"summary":"short clear explanation in Bangla of any bugs, missing checks, invalid API calls, or issues found","canAutoFix":true}\n` +
-    `If there are no real bugs or issues, return {"hasIssues":false,"summary":"ফাইলটিতে কোনো সমস্যা পাওয়া যায়নি।","canAutoFix":false}.\n` +
-    `Output ONLY raw JSON.`;
+    `You are a concise GoatBot Node.js bug detector. Inspect ${cleanTarget}.js.\n` +
+    `Return ONLY valid JSON: {"hasIssues":true,"summary":"max 2 short sentences in simple Bangla explaining the exact bug"}\n` +
+    `If no real bug exists, return {"hasIssues":false,"summary":"কোনো সমস্যা পাওয়া যায়নি।"}.\n` +
+    `Do NOT write long explanations or code blocks.`;
 
   const res = await axios.post(
     "https://api.groq.com/openai/v1/chat/completions",
@@ -266,42 +319,32 @@ async function inspectCommandFile(targetName, activeKey) {
         { role: "user", content: code.slice(0, 12000) }
       ],
       temperature: 0.1,
-      max_tokens: 800
+      max_tokens: 300
     },
     {
       headers: {
         Authorization: `Bearer ${activeKey}`,
         "Content-Type": "application/json"
       },
-      timeout: 25000
+      timeout: 20000
     }
   );
 
-  const raw = res.data?.choices?.[0]?.message?.content || "";
-  const parsed = extractJsonObject(raw);
-
+  const parsed = extractJsonObject(res.data?.choices?.[0]?.message?.content || "");
   if (!parsed) {
-    if (syntaxIssue) {
-      return {
-        found: true,
-        fileName: `${cleanTarget}.js`,
-        hasIssues: true,
-        summary: `সিনট্যাক্স সমস্যা পাওয়া গেছে: ${syntaxIssue}`
-      };
-    }
     return {
       found: true,
       fileName: `${cleanTarget}.js`,
       hasIssues: false,
-      summary: "ফাইলটিতে কোনো সমস্যা পাওয়া যায়নি।"
+      summary: "কোনো সমস্যা পাওয়া যায়নি।"
     };
   }
 
   return {
     found: true,
     fileName: `${cleanTarget}.js`,
-    hasIssues: Boolean(parsed.hasIssues || syntaxIssue),
-    summary: parsed.summary || (syntaxIssue ? `সিনট্যাক্স সমস্যা: ${syntaxIssue}` : "ফাইলটিতে কোনো সমস্যা পাওয়া যায়নি।")
+    hasIssues: Boolean(parsed.hasIssues),
+    summary: parsed.summary || "কোনো সমস্যা পাওয়া যায়নি।"
   };
 }
 
@@ -313,22 +356,22 @@ async function fixAndHotReloadCommand(targetName, fixInstruction, activeKey) {
 
   const filePath = path.join(cmdsDir, `${cleanTarget}.js`);
   if (!fs.existsSync(filePath)) {
-    throw new Error("Target command file does not exist.");
+    throw new Error("File not found.");
   }
 
   const existingCode = await fs.readFile(filePath, "utf8");
 
   const repairPrompt =
-    `You are ${BRAND_MODEL_NAME} Autonomous Code Repair Engine. ` +
-    `Fix all bugs, syntax issues, runtime errors, and problems in this GoatBot command file while preserving its intended functionality.\n` +
+    `You are ${BRAND_MODEL_NAME} Autonomous GoatBot Repair Engine (Node.js).\n` +
+    `Fix all syntax errors, runtime bugs, missing imports, invalid API calls, or requested issues in this GoatBot command file.\n` +
     `STRICT RULES:\n` +
-    `1. Output ONLY raw JavaScript code. Do NOT include markdown fences or explanations.\n` +
-    `2. Keep valid GoatBot structure ("config" and "onStart").\n` +
-    `3. Ensure there are no syntax errors or unhandled promise rejections.`;
+    `1. Output ONLY raw JavaScript code. No markdown fences, no comments, no explanations.\n` +
+    `2. Preserve valid GoatBot structure ("config" and "onStart", plus "onReply" if used).\n` +
+    `3. Ensure clean error handling so the bot never crashes.`;
 
   const userPayload = fixInstruction
-    ? `Fix instruction: ${fixInstruction}\n\nExisting code (${cleanTarget}.js):\n${existingCode}`
-    : `Fix all problems in this code (${cleanTarget}.js):\n${existingCode}`;
+    ? `Task: ${fixInstruction}\n\nFile (${cleanTarget}.js):\n${existingCode}`
+    : `Fix all bugs in ${cleanTarget}.js:\n${existingCode}`;
 
   const res = await axios.post(
     "https://api.groq.com/openai/v1/chat/completions",
@@ -339,7 +382,7 @@ async function fixAndHotReloadCommand(targetName, fixInstruction, activeKey) {
         { role: "user", content: userPayload }
       ],
       temperature: 0.15,
-      max_tokens: 3000
+      max_tokens: 3500
     },
     {
       headers: {
@@ -359,12 +402,12 @@ async function fixAndHotReloadCommand(targetName, fixInstruction, activeKey) {
     parsedCmd = require(tempPath);
   } catch (syntaxErr) {
     await fs.remove(tempPath).catch(() => {});
-    throw new Error(`Repaired code syntax error: ${syntaxErr.message}`);
+    throw new Error(`Repaired syntax invalid: ${syntaxErr.message}`);
   }
 
   if (!parsedCmd?.config?.name || typeof parsedCmd?.onStart !== "function") {
     await fs.remove(tempPath).catch(() => {});
-    throw new Error("Repaired module is missing valid config or onStart.");
+    throw new Error("Repaired export invalid.");
   }
 
   delete require.cache[require.resolve(tempPath)];
@@ -378,32 +421,46 @@ async function fixAndHotReloadCommand(targetName, fixInstruction, activeKey) {
   return hotLoadCommand(filePath);
 }
 
+function getMenuGuideText() {
+  return (
+    `⚡ 𝐒𝐈𝐘𝐀𝐌-𝐍𝐈𝐉𝐇𝐔𝐌 𝐀𝐈 𝐂𝐎𝐍𝐓𝐑𝐎𝐋 𝐏𝐀𝐍𝐄𝐋\n` +
+    `ট্রিগার: siyamai / nijhumai\n\n` +
+    `১. নতুন কমান্ড তৈরি ও লাইভ অ্যাড:\n` +
+    `• siyamai <নাম> নামে একটি <কাজের বিবরণ> ফাইল অ্যাড করো\n\n` +
+    `২. সব কমান্ড ফাইল একসাথে চেক:\n` +
+    `• siyamai সব কমান্ড ফাইল চেক করে দেখো কোনো সমস্যা আছে কিনা\n\n` +
+    `৩. নির্দিষ্ট ফাইল চেক ও সরাসরি লাইভ ফিক্স:\n` +
+    `• siyamai call ফাইলটা চেক করো\n` +
+    `• siyamai call ফাইলে সমস্যা থাকলে ঠিক করো\n\n` +
+    `৪. কমান্ড ডিলিট ও লাইভ রিলোড:\n` +
+    `• siyamai <নাম> ফাইলটা ডিলিট করো\n` +
+    `• siyamai reload <নাম/all>\n\n` +
+    `৫. ফাইল লিস্ট, মেমোরি ও API Key:\n` +
+    `• siyamai সব ফাইলের লিস্ট দেখাও\n` +
+    `• siyamai clear | siyamai setkey gsk_...`
+  );
+}
+
 module.exports = {
   config: {
     name: "siyamai",
     aliases: ["nijhumai"],
-    version: "99.0",
+    version: "100.0",
     author: "SIYAM-HASAN",
     countDown: 2,
     role: 0,
     shortDescription: {
-      en: "SIYAM-NIJHUM Autonomous AI Command Manager",
-      bn: "SIYAM-NIJHUM স্বয়ংক্রিয় AI ও কমান্ড ম্যানেজার"
+      en: "SIYAM-NIJHUM Autonomous Bot Controller",
+      bn: "SIYAM-NIJHUM স্বয়ংক্রিয় বট কন্ট্রোলার"
     },
     longDescription: {
-      en: "Chats naturally, builds and hot-loads commands, deletes commands, and checks or live-fixes command files",
-      bn: "স্বাভাবিক ভাষায় চ্যাট করে, কমান্ড বানিয়ে লাইভ লোড করে, ডিলিট করে এবং ফাইল চেক করে লাইভ ঠিক করে"
+      en: "Creates, audits, live-repairs, reloads, and deletes GoatBot commands automatically",
+      bn: "স্বয়ংক্রিয়ভাবে কমান্ড তৈরি, সব ফাইল চেক, লাইভ ফিক্স, রিলোড ও ডিলিট করে"
     },
     category: "ai",
     guide: {
-      en:
-        "{pn} <message> — chat, create/delete commands, or check/fix files naturally\n" +
-        "{pn} clear — reset chat memory\n" +
-        "{pn} setkey <gsk_...> — set Groq API key (Bot Admin)",
-      bn:
-        "{pn} <মেসেজ> — চ্যাট করুন, কমান্ড বানান/ডিলিট করুন অথবা ফাইল চেক ও লাইভ ফিক্স করুন\n" +
-        "{pn} clear — চ্যাট মেমোরি রিসেট করুন\n" +
-        "{pn} setkey <gsk_...> — API Key সেট করুন (বট অ্যাডমিন)"
+      en: "{pn} — open control menu and feature list",
+      bn: "{pn} — সব কাজের লিস্ট ও গাইড দেখুন"
     }
   },
 
@@ -413,24 +470,56 @@ module.exports = {
     const store = loadStore();
     const sub = (args[0] || "").toLowerCase();
 
+    if (!args.length && !messageReply) {
+      return message.reply(wrapWithFrame(getMenuGuideText()));
+    }
+
     if (sub === "clear" || sub === "reset") {
       userSessions.delete(uid);
       pendingFileFixes.delete(uid);
-      return message.reply(wrapWithFrame("🧹 মেমোরি ক্লিয়ার করা হয়েছে।"));
+      return message.reply(wrapWithFrame("সাকসেসফুল ✅"));
     }
 
     if (sub === "setkey") {
       if (api.unsendMessage) api.unsendMessage(messageID).catch(() => {});
       if (role < 2) {
-        return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+        return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
       }
       const newKey = (args[1] || "").trim();
       if (!newKey || !newKey.startsWith("gsk_")) {
-        return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+        return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
       }
       store.apiKey = newKey;
       saveStore(store);
       return message.reply(wrapWithFrame("সাকসেসফুল ✅"));
+    }
+
+    if (sub === "reload") {
+      if (role < 2) {
+        return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
+      }
+      const targetArg = sanitizeFileName(args[1] || "all");
+      try {
+        if (!targetArg || targetArg === "all") {
+          const files = (await fs.readdir(cmdsDir)).filter(
+            (f) => f.endsWith(".js") && !f.startsWith("_temp")
+          );
+          for (const f of files) {
+            try {
+              hotLoadCommand(path.join(cmdsDir, f));
+            } catch {}
+          }
+          return message.reply(wrapWithFrame("সাকসেসফুল ✅"));
+        }
+        const targetPath = path.join(cmdsDir, `${targetArg}.js`);
+        if (!fs.existsSync(targetPath)) {
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
+        }
+        hotLoadCommand(targetPath);
+        return message.reply(wrapWithFrame("সাকসেসফুল ✅"));
+      } catch {
+        return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
+      }
     }
 
     let userPrompt = args.join(" ").trim();
@@ -438,18 +527,8 @@ module.exports = {
     if (messageReply && messageReply.body) {
       const repliedText = messageReply.body.trim();
       userPrompt = userPrompt
-        ? `[Context from replied message: "${repliedText}"]\n\nUser request: ${userPrompt}`
-        : `Analyze and respond to this message:\n"${repliedText}"`;
-    }
-
-    if (!userPrompt) {
-      return message.reply(
-        wrapWithFrame(
-          `⚡ ${BRAND_MODEL_NAME}\n` +
-          `কমান্ড: siyamai / nijhumai\n` +
-          `যেকোনো প্রশ্ন করুন, নতুন কমান্ড বানাতে/ডিলিট করতে বলুন অথবা ফাইল চেক ও লাইভ ঠিক করান।`
-        )
-      );
+        ? `[Replied message: "${repliedText}"]\nRequest: ${userPrompt}`
+        : `Respond concisely to this message:\n"${repliedText}"`;
     }
 
     const activeKey =
@@ -458,10 +537,8 @@ module.exports = {
         : DEFAULT_GROQ_KEY;
 
     if (!activeKey || activeKey === "YOUR_GROQ_API_KEY_HERE") {
-      return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+      return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
     }
-
-    const startTime = Date.now();
 
     try {
       const pendingTarget = pendingFileFixes.get(uid);
@@ -469,14 +546,14 @@ module.exports = {
 
       if (pendingTarget && fixApproveRegex.test(userPrompt)) {
         if (role < 2) {
-          return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
         }
         try {
           await fixAndHotReloadCommand(pendingTarget, userPrompt, activeKey);
           pendingFileFixes.delete(uid);
           return message.reply(wrapWithFrame("সাকসেসফুল ✅"));
         } catch {
-          return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
         }
       }
 
@@ -484,41 +561,53 @@ module.exports = {
 
       if (intent.action === "create_cmd") {
         if (role < 2) {
-          return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
         }
         try {
           const spec = intent.spec || userPrompt;
-          await buildAndLoadCommand(spec, activeKey);
+          await buildAndLoadCommand(spec, intent.name || "", activeKey);
           return message.reply(wrapWithFrame("সাকসেসফুল ✅"));
         } catch {
-          return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
         }
       }
 
       if (intent.action === "delete_cmd") {
         if (role < 2) {
-          return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
         }
         const rawTarget = sanitizeFileName(intent.target || "");
-        if (!rawTarget || ["siyamai", "nijhumai", "help", "cmd"].includes(rawTarget)) {
-          return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+        if (!rawTarget || PROTECTED_CMDS.includes(rawTarget)) {
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
         }
         const targetPath = path.join(cmdsDir, `${rawTarget}.js`);
         if (!fs.existsSync(targetPath)) {
-          return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
         }
         try {
           hotUnloadCommand(rawTarget);
           await fs.remove(targetPath);
           return message.reply(wrapWithFrame("সাকসেসফুল ✅"));
         } catch {
-          return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
         }
+      }
+
+      if (intent.action === "check_all_files") {
+        const brokenList = await scanAllCommandFiles();
+        if (!brokenList.length) {
+          return message.reply(wrapWithFrame("সব ফাইল ঠিক আছে, কোনো সমস্যা পাওয়া যায়নি।"));
+        }
+        return message.reply(
+          wrapWithFrame(
+            `⚠️ সমস্যাযুক্ত ফাইলসমূহ:\n${brokenList.map((f, i) => `${i + 1}. ${f}`).join("\n")}`
+          )
+        );
       }
 
       if (intent.action === "check_file") {
         const targetName = sanitizeFileName(intent.target || pendingTarget || "");
-        const checkResult = await inspectCommandFile(targetName, activeKey);
+        const checkResult = await inspectSingleFileConcise(targetName, activeKey);
 
         if (!checkResult.found) {
           return message.reply(wrapWithFrame(checkResult.message));
@@ -528,31 +617,57 @@ module.exports = {
           pendingFileFixes.set(uid, sanitizeFileName(targetName));
           return message.reply(
             wrapWithFrame(
-              `হ্যাঁ, ${checkResult.fileName} ফাইলে এই সমস্যা পাইছি:\n` +
-              `${checkResult.summary}\n\n` +
-              `বলে দিন ঠিক করে দিতে, তাহলে এখানেই লাইভ ঠিক করে দিচ্ছি।`
+              `⚠️ ${checkResult.fileName} ফাইলে সমস্যা আছে:\n${checkResult.summary}\n\n"ঠিক করো" লিখলে লাইভ ঠিক করে দেব।`
             )
           );
         }
 
         pendingFileFixes.delete(uid);
-        return message.reply(wrapWithFrame(`${checkResult.fileName}: ${checkResult.summary}`));
+        return message.reply(wrapWithFrame(`✅ ${checkResult.fileName}: কোনো সমস্যা নেই।`));
       }
 
       if (intent.action === "fix_file") {
         if (role < 2) {
-          return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
         }
         const targetName = sanitizeFileName(intent.target || pendingTarget || "");
         if (!targetName) {
-          return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
         }
         try {
           await fixAndHotReloadCommand(targetName, intent.instruction || userPrompt, activeKey);
           pendingFileFixes.delete(uid);
           return message.reply(wrapWithFrame("সাকসেসফুল ✅"));
         } catch {
-          return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
+        }
+      }
+
+      if (intent.action === "reload_cmd") {
+        if (role < 2) {
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
+        }
+        const rawTarget = sanitizeFileName(intent.target || "all");
+        try {
+          if (!rawTarget || rawTarget === "all") {
+            const files = (await fs.readdir(cmdsDir)).filter(
+              (f) => f.endsWith(".js") && !f.startsWith("_temp")
+            );
+            for (const f of files) {
+              try {
+                hotLoadCommand(path.join(cmdsDir, f));
+              } catch {}
+            }
+            return message.reply(wrapWithFrame("সাকসেসফুল ✅"));
+          }
+          const targetPath = path.join(cmdsDir, `${rawTarget}.js`);
+          if (!fs.existsSync(targetPath)) {
+            return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
+          }
+          hotLoadCommand(targetPath);
+          return message.reply(wrapWithFrame("সাকসেসফুল ✅"));
+        } catch {
+          return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
         }
       }
 
@@ -563,10 +678,7 @@ module.exports = {
           .sort();
 
         return message.reply(
-          wrapWithFrame(
-            `📂 𝐈𝐍𝐒𝐓𝐀𝐋𝐋𝐄𝐃 𝐂𝐎𝐌𝐌𝐀𝐍𝐃𝐒 (${files.length})\n` +
-            `${files.join(", ")}`
-          )
+          wrapWithFrame(`📂 কমান্ড লিস্ট (${files.length}টি):\n${files.join(", ")}`)
         );
       }
 
@@ -575,7 +687,7 @@ module.exports = {
       const messagesPayload = [
         {
           role: "system",
-          content: `${IDENTITY_CORE} Be sharp, accurate, helpful, and natural without unnecessary fluff.`
+          content: `${IDENTITY_CORE} Keep answers brief, clear, and well-structured.`
         },
         ...history.slice(-10),
         { role: "user", content: userPrompt }
@@ -586,8 +698,8 @@ module.exports = {
         {
           model: "openai/gpt-oss-120b",
           messages: messagesPayload,
-          temperature: 0.7,
-          max_tokens: 1800
+          temperature: 0.6,
+          max_tokens: 1200
         },
         {
           headers: {
@@ -600,10 +712,8 @@ module.exports = {
 
       const replyContent = res.data?.choices?.[0]?.message?.content?.trim();
       if (!replyContent) {
-        return message.reply(wrapWithFrame("ব্যর্থ ❌"));
+        return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
       }
-
-      const latencyMs = Date.now() - startTime;
 
       const updatedHistory = [
         ...history,
@@ -612,21 +722,20 @@ module.exports = {
       ].slice(-10);
       userSessions.set(uid, updatedHistory);
 
-      const framedFullText = wrapWithFrame(`⚡ ${latencyMs}ms\n\n${replyContent}`);
+      const framedFullText = wrapWithFrame(replyContent);
       const chunks = splitMessage(framedFullText, 1900);
       for (const chunk of chunks) {
         await message.reply(chunk);
       }
     } catch (err) {
       const status = err.response?.status;
-      const apiMsg = err.response?.data?.error?.message || err.message;
       if (status === 401) {
-        return message.reply(wrapWithFrame("❌ Invalid API Key. Update it with `siyamai setkey gsk_...`."));
+        return message.reply(wrapWithFrame("❌ API Key ভুল। `siyamai setkey gsk_...` দিয়ে ঠিক করুন।"));
       }
       if (status === 429) {
-        return message.reply(wrapWithFrame("⏳ Rate limit reached. Please wait a few seconds and try again."));
+        return message.reply(wrapWithFrame("⏳ কিছুক্ষণ পর আবার চেষ্টা করুন।"));
       }
-      return message.reply(wrapWithFrame(`❌ Error: ${apiMsg}`));
+      return message.reply(wrapWithFrame("আনসাকসেসফুল ❌"));
     }
   }
 };
