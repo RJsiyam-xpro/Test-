@@ -597,7 +597,7 @@ function getMenuGuideText() {
 module.exports = {
   config: {
     name: "siyamai",
-    aliases: ["nijhumai", "sn"],
+    aliases: ["nijhumai", "sy"],
     version: "200.0",
     author: "SIYAM-HASAN",
     countDown: 2,
