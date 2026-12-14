@@ -33,7 +33,7 @@ function getCommandRegistry() {
 const configObject = {
   name: "siyamai",
   aliases: ["nijhumai", "siyai", "smai"],
-  version: "3.2.0",
+  version: "3.3.0",
   author: "Siam",
   credits: "Siam",
   role: 0,
@@ -75,26 +75,29 @@ function getAuthorAndStyle() {
 
 async function callAI(messages, isJson = false) {
   const errors = [];
+  const groqModels = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
 
   if (GROQ_API_KEY) {
-    try {
-      const payload = {
-        model: "llama-3.3-70b-versatile",
-        messages: messages,
-        temperature: 0.75,
-        max_tokens: 4096
-      };
-      if (isJson) payload.response_format = { type: "json_object" };
-      const res = await axios.post("https://api.groq.com/openai/v1/chat/completions", payload, {
-        headers: {
-          "Authorization": `Bearer ${GROQ_API_KEY}`,
-          "Content-Type": "application/json"
-        },
-        timeout: 30000
-      });
-      return res.data.choices[0].message.content;
-    } catch (err) {
-      errors.push(`Groq: ${err.response?.status || err.message}`);
+    for (const model of groqModels) {
+      try {
+        const payload = {
+          model,
+          messages: messages,
+          temperature: 0.75,
+          max_tokens: 4096
+        };
+        if (isJson) payload.response_format = { type: "json_object" };
+        const res = await axios.post("https://api.groq.com/openai/v1/chat/completions", payload, {
+          headers: {
+            "Authorization": `Bearer ${GROQ_API_KEY}`,
+            "Content-Type": "application/json"
+          },
+          timeout: 30000
+        });
+        return res.data.choices[0].message.content;
+      } catch (err) {
+        errors.push(`Groq(${model}): ${err.response?.status || err.message}`);
+      }
     }
   }
 
@@ -104,7 +107,7 @@ async function callAI(messages, isJson = false) {
       const userMsgs = messages.filter(m => m.role !== 'system').map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n');
       const fullPrompt = `${systemMsg}\n\n${userMsgs}`;
       const res = await axios.post(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
         {
           contents: [{ parts: [{ text: fullPrompt }] }],
           generationConfig: isJson ? { responseMimeType: "application/json" } : {}
@@ -295,7 +298,7 @@ async function processRequest({ api, event, message, role, promptText }) {
   const registry = getCommandRegistry();
 
   if (!GROQ_API_KEY && !GEMINI_API_KEY) {
-    return replyText(api, event, message, box("⚠️ GROQ_API_KEY বা GEMINI_API_KEY এনভায়রনমেন্ট ভ্যারিয়েবলে সেট করা নেই! আগে সঠিক API Key সেট করো।"));
+    return replyText(api, event, message, box("⚠️ GROQ_API_KEY বা GEMINI_API_KEY সেট করা নেই! আগে সঠিক API Key সেট করো।"));
   }
 
   try {
