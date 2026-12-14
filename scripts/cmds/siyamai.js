@@ -15,6 +15,8 @@ const commandUsage = new Map();
 const spamTracker = new Map();
 const unloadedCommands = new Map();
 let autoCheckInterval = null;
+let cachedGroqModels = null;
+let cachedGroqModelsAt = 0;
 
 function box(text) {
   return `${HEADER}\n\n${text}\n\n${FOOTER}`;
@@ -33,7 +35,7 @@ function getCommandRegistry() {
 const configObject = {
   name: "siyamai",
   aliases: ["nijhumai", "siyai", "smai"],
-  version: "3.3.0",
+  version: "3.4.0",
   author: "Siam",
   credits: "Siam",
   role: 0,
@@ -73,11 +75,45 @@ function getAuthorAndStyle() {
   return { authorName, styleSample };
 }
 
+async function resolveGroqModels() {
+  const now = Date.now();
+  if (cachedGroqModels && now - cachedGroqModelsAt < 15 * 60 * 1000) {
+    return cachedGroqModels;
+  }
+
+  const fallbackList = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "qwen/qwen3-32b",
+    "openai/gpt-oss-20b"
+  ];
+
+  if (!GROQ_API_KEY) return fallbackList;
+
+  try {
+    const res = await axios.get("https://api.groq.com/openai/v1/models", {
+      headers: { "Authorization": `Bearer ${GROQ_API_KEY}` },
+      timeout: 8000
+    });
+    const data = Array.isArray(res.data?.data) ? res.data.data : [];
+    const ids = data
+      .map(m => m && m.id)
+      .filter(id => typeof id === "string" && !/whisper|guard|tts|embed|prompt-guard/i.test(id));
+
+    const merged = Array.from(new Set([...ids, ...fallbackList]));
+    cachedGroqModels = merged;
+    cachedGroqModelsAt = now;
+    return merged;
+  } catch (e) {
+    return fallbackList;
+  }
+}
+
 async function callAI(messages, isJson = false) {
   const errors = [];
-  const groqModels = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
 
   if (GROQ_API_KEY) {
+    const groqModels = await resolveGroqModels();
     for (const model of groqModels) {
       try {
         const payload = {
@@ -94,33 +130,42 @@ async function callAI(messages, isJson = false) {
           },
           timeout: 30000
         });
-        return res.data.choices[0].message.content;
+        const content = res.data?.choices?.[0]?.message?.content;
+        if (content) return content;
       } catch (err) {
-        errors.push(`Groq(${model}): ${err.response?.status || err.message}`);
+        const status = err.response?.status || err.message;
+        errors.push(`Groq(${model}): ${status}`);
+        if (status === 401 || status === 403) break;
       }
     }
   }
 
-  if (GEMINI_API_KEY) {
-    try {
-      const systemMsg = messages.find(m => m.role === 'system')?.content || "";
-      const userMsgs = messages.filter(m => m.role !== 'system').map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n');
-      const fullPrompt = `${systemMsg}\n\n${userMsgs}`;
-      const res = await axios.post(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
-        {
-          contents: [{ parts: [{ text: fullPrompt }] }],
-          generationConfig: isJson ? { responseMimeType: "application/json" } : {}
-        },
-        { timeout: 30000 }
-      );
-      return res.data.candidates[0].content.parts[0].text;
-    } catch (err) {
-      errors.push(`Gemini: ${err.response?.status || err.message}`);
+  if (GEMINI_API_KEY && GEMINI_API_KEY.startsWith("AIza")) {
+    const geminiModels = ["gemini-2.5-flash", "gemini-2.0-flash"];
+    for (const gModel of geminiModels) {
+      try {
+        const systemMsg = messages.find(m => m.role === 'system')?.content || "";
+        const userMsgs = messages.filter(m => m.role !== 'system').map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n');
+        const fullPrompt = `${systemMsg}\n\n${userMsgs}`;
+        const res = await axios.post(
+          `https://generativelanguage.googleapis.com/v1beta/models/${gModel}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+          {
+            contents: [{ parts: [{ text: fullPrompt }] }],
+            generationConfig: isJson ? { responseMimeType: "application/json" } : {}
+          },
+          { timeout: 30000 }
+        );
+        const gText = res.data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (gText) return gText;
+      } catch (err) {
+        errors.push(`Gemini(${gModel}): ${err.response?.status || err.message}`);
+      }
     }
+  } else if (GEMINI_API_KEY) {
+    errors.push("Gemini: Invalid key format (AIza... required)");
   }
 
-  throw new Error(errors.length ? errors.join(" | ") : "API_KEY_MISSING");
+  throw new Error(errors.length ? errors.slice(0, 4).join(" | ") : "API_KEY_MISSING");
 }
 
 function isBotAdmin(senderID, role = 0) {
